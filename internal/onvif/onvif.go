@@ -27,14 +27,29 @@ func Init() {
 		Mod struct {
 			Devices map[string]onvif.DeviceConfig `yaml:"devices"`
 		} `yaml:"onvif"`
+		API struct {
+			Username string `yaml:"username"`
+			Password string `yaml:"password"`
+		} `yaml:"api"`
+		RTSP struct {
+			Username string `yaml:"username"`
+			Password string `yaml:"password"`
+		} `yaml:"rtsp"`
 	}
 	app.LoadConfig(&cfg)
+
+	if cfg.RTSP.Username != "" {
+		auth = onvif.NewAuth(cfg.RTSP.Username, cfg.RTSP.Password)
+	} else if cfg.API.Username != "" {
+		auth = onvif.NewAuth(cfg.API.Username, cfg.API.Password)
+	}
 
 	streams.HandleFunc("onvif", streamOnvif)
 
 	// ONVIF server: per-device emulation at /onvif/<device>/..., legacy
-	// aggregate device for everything else
-	api.HandleFunc("/onvif/", onvifRouter)
+	// aggregate device for everything else. Exempt from API Basic auth
+	// (ONVIF clients can't send it); both paths check WS-Security instead.
+	api.HandleFuncNoAuth("/onvif/", onvifRouter)
 
 	// ONVIF client autodiscovery
 	api.HandleFunc("api/onvif", apiOnvif)
@@ -57,6 +72,7 @@ func Init() {
 }
 
 var log zerolog.Logger
+var auth *onvif.Auth
 
 func streamOnvif(rawURL string) (core.Producer, error) {
 	// Reuse a persistent device session when this host is a configured
@@ -127,6 +143,24 @@ func onvifDeviceService(w http.ResponseWriter, r *http.Request) {
 
 	log.Trace().Msgf("[onvif] server request %s %s:\n%s", r.Method, r.RequestURI, b)
 
+	if auth != nil {
+		switch operation {
+		case onvif.DeviceGetSystemDateAndTime:
+		case onvif.DeviceGetServices:
+		case onvif.DeviceGetCapabilities:
+		case onvif.ServiceGetServiceCapabilities:
+		case onvif.DeviceGetHostname:
+		default:
+			if !auth.Validate(b) {
+				log.Debug().Str("addr", r.RemoteAddr).Msg("[onvif] auth failed")
+				w.WriteHeader(http.StatusUnauthorized)
+				w.Header().Set("Content-Type", "application/soap+xml; charset=utf-8")
+				_, _ = w.Write(onvif.NotAuthorizedResponse())
+				return
+			}
+		}
+	}
+
 	switch operation {
 	case onvif.ServiceGetServiceCapabilities, // important for Hass
 		onvif.DeviceGetNetworkInterfaces, // important for Hass
@@ -190,12 +224,16 @@ func onvifDeviceService(w http.ResponseWriter, r *http.Request) {
 			host = r.Host // in case of Host without port
 		}
 
-		uri := "rtsp://" + host + ":" + rtsp.Port + "/" + onvif.FindTagValue(b, "ProfileToken")
+		// The profile token is the stream name, escape it so names with
+		// characters like % or / are looked up correctly
+		token := onvif.FindTagValue(b, "ProfileToken")
+		uri := "rtsp://" + host + ":" + rtsp.Port + "/" + url.PathEscape(token)
 		b = onvif.GetStreamUriResponse(uri)
 
 	case onvif.MediaGetSnapshotUri:
+		token := onvif.FindTagValue(b, "ProfileToken")
 		// &cache=1s so a polling NVR doesn't trigger a fresh keyframe grab per request
-		uri := "http://" + r.Host + "/api/frame.jpeg?src=" + url.QueryEscape(onvif.FindTagValue(b, "ProfileToken")) + "&cache=1s"
+		uri := "http://" + r.Host + "/api/frame.jpeg?src=" + url.QueryEscape(token) + "&cache=1s"
 		b = onvif.GetSnapshotUriResponse(uri)
 
 	default:

@@ -182,9 +182,8 @@ func (c *Client) Request(url, body string) ([]byte, error) {
 	e := NewEnvelopeWithUser(c.url.User)
 	e.Append(body)
 
-	// 15s like Device.client — the old `time.Second * 5000` (~83 min) could pin
-	// a goroutine for over an hour on a hung camera
-	client := &http.Client{Timeout: time.Second * 15}
+	// 15s like Device.client: slow (WiFi) cameras can exceed upstream's 5s
+	client := &http.Client{Timeout: 15 * time.Second}
 	res, err := client.Post(url, `application/soap+xml;charset=utf-8`, bytes.NewReader(e.Bytes()))
 	if err != nil {
 		return nil, err
