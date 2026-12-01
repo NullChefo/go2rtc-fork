@@ -95,7 +95,8 @@ func MakeHardware(args *ffmpeg.Args, engine string, defaults map[string]string) 
 				// enable software pixel for drawtext, scale and transpose
 				args.Input = vaInit + " -hwaccel_output_format nv12 -hwaccel_flags allow_profile_mismatch " + args.Input
 
-				args.AddFilter("hwupload")
+				// ensure NV12 format when the input is software decoded
+				args.AddFilter("format=nv12,hwupload")
 			}
 
 		case EngineCUDA:

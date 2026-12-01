@@ -21,6 +21,10 @@ A regular camera has a single video source (`GetVideoSources`) and two profiles 
 
 Go2rtc has one video source and one profile per stream.
 
+The ONVIF module does not support Basic authentication. Therefore `/onvif/*` will use the `username` and `password` from the RTSP module. If it is not specified, it will use `username` and `password` from the API module.
+
+ONVIF clients receive a video stream from the RTSP module and snapshots from the API module. And they will use the same username and password that you provided to connect to ONVIF.
+
 ## Tested clients
 
 Go2rtc works as ONVIF server:
@@ -66,7 +70,7 @@ onvif:
 What you get per device:
 
 - **Streams**: first profile = `balcony`, others `balcony_1`, … (with `transcode`, the raw camera stream is `balcony_src` etc. and the exposed name serves the transcoded output).
-- **Virtual ONVIF camera** on `listen` — point any NVR at `onvif://any:any@<go2rtc>:8901` (credentials are not validated; firewall the port or keep it on a trusted LAN — PTZ/imaging are proxied to the real camera with its stored admin credentials). Announced via WS-Discovery (UDP 3702), so NVR scans find it.
+- **Virtual ONVIF camera** on `listen` — point any NVR at `onvif://any:any@<go2rtc>:8901` (credentials are not validated; firewall the port or keep it on a trusted LAN — PTZ/imaging are proxied to the real camera with its stored admin credentials). Announced via WS-Discovery (UDP 3702), so NVR scans find it. The same device is also reachable on the API port at `/onvif/<device>/...`; there, like the aggregate `/onvif/` device, WS-Security credentials are checked against the `rtsp` (else `api`) username/password when one is set.
 - **Raw profile mirroring**: `mirror_profiles: true` returns the upstream camera's original `GetProfiles` SOAP envelope, preserving vendor extensions, analytics/PTZ blocks, audio metadata, and other quirks required by strict compatibility filters. `GetStreamUri` is still intercepted and points to go2rtc, so downstream clients remain consumers of the shared stream. Mirroring automatically falls back to the synthetic response if an allowlist or registration failure means not every raw profile is available through go2rtc. When transcoding, the RTSP SDP describes the actual output codecs even if mirrored ONVIF metadata describes the source camera.
 - **Snapshots**: `GET /api/onvif/snapshot?src=balcony[&profile=<token>][&cache=1s]` (302 to `/api/frame.jpeg` in `stream` mode).
 - **Events**: WebSocket `/api/ws?src=balcony` + `{"type":"onvif"}`; also brokered to downstream ONVIF PullPoint subscribers of the virtual camera. One upstream subscription per device.

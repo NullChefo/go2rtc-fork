@@ -1,6 +1,7 @@
 package onvif
 
 import (
+	"bytes"
 	"errors"
 	"io"
 	"net"
@@ -24,11 +25,47 @@ func onvifRouter(w http.ResponseWriter, r *http.Request) {
 	rest := strings.Trim(strings.TrimPrefix(r.URL.Path, "/onvif/"), "/")
 	if i := strings.IndexByte(rest, '/'); i > 0 {
 		if name := rest[:i]; getDeviceByName(name) != nil {
+			// /onvif/ is exempt from API Basic auth, so the main-port emulation
+			// needs the same WS-Security check as onvifDeviceService. Dedicated
+			// `listen` ports (deviceONVIFHandler) stay open by design.
+			if auth != nil && !authorizeEmulated(w, r) {
+				return
+			}
 			onvifEmulateDevice(w, r, name, getDeviceByName(name), rest[i+1:], "/onvif/"+name)
 			return
 		}
 	}
 	onvifDeviceService(w, r)
+}
+
+// authorizeEmulated validates the WS-Security UsernameToken of a SOAP request
+// against the global ONVIF credentials, with the same pre-auth exemptions as
+// onvifDeviceService. On failure it writes a NotAuthorized fault and returns
+// false. On success the request body is restored for the next reader.
+func authorizeEmulated(w http.ResponseWriter, r *http.Request) bool {
+	b, err := io.ReadAll(r.Body)
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return false
+	}
+	r.Body = io.NopCloser(bytes.NewReader(b))
+
+	switch onvif.GetRequestAction(b) {
+	case onvif.DeviceGetSystemDateAndTime, onvif.DeviceGetServices, onvif.DeviceGetCapabilities,
+		onvif.ServiceGetServiceCapabilities, onvif.DeviceGetHostname:
+		return true
+	}
+	if auth.Validate(b) {
+		return true
+	}
+
+	log.Debug().Str("addr", r.RemoteAddr).Msg("[onvif] emulate auth failed")
+	resp := onvif.NotAuthorizedResponse()
+	w.Header().Set("Content-Type", "application/soap+xml; charset=utf-8")
+	w.Header().Set("Content-Length", strconv.Itoa(len(resp)))
+	w.WriteHeader(http.StatusUnauthorized)
+	_, _ = w.Write(resp)
+	return false
 }
 
 // deviceONVIFHandler serves the ONVIF emulation for ONE device on its own
